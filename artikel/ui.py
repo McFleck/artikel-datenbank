@@ -53,9 +53,14 @@ class ArtikelModel(QAbstractListModel):
         self.thumbs: dict[str, QPixmap] = {}
 
     def reload(self):
+        try:
+            items = self.db.all()
+        except Exception:  # noqa: BLE001  (z. B. Gegenstelle offline)
+            return False
         self.beginResetModel()
-        self.items = self.db.all()
+        self.items = items
         self.endResetModel()
+        return True
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.items)
@@ -745,12 +750,10 @@ class MainWindow(QMainWindow):
 
         # Aenderungen von aussen (Netzwerk) und neue Nachrichten regelmaessig abholen
         self.offline = False
+        self.seen_key = f"nachrichten_gesehen/{getattr(self.db, 'host', 'lokal')}"
         self.last_stand = self._safe(self.db.stand)
-        try:
-            old = self.db.messages(0)
-            self.last_msg_id = old[-1]["id"] if old else 0
-        except Exception:  # noqa: BLE001
-            pass
+        self.msgs_loaded = False
+        self._load_messages()
         self.poll = QTimer(self); self.poll.setInterval(2500); self.poll.timeout.connect(self._poll); self.poll.start()
 
     # ---------- Aufbau ----------
@@ -800,9 +803,34 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             return None
 
+    def _load_messages(self):
+        """Alle Nachrichten laden; was seit dem letzten Lesen eingegangen ist, zaehlt als ungelesen."""
+        try:
+            msgs = self.db.messages(0)
+        except Exception:  # noqa: BLE001
+            return
+        self.msgs_loaded = True
+        self.last_msg_id = msgs[-1]["id"] if msgs else 0
+        seen = int(self.settings.value(self.seen_key, 0) or 0)
+        missed = [m for m in msgs if m["id"] > seen and m["absender"] != self.db.me]
+        self.unread = len(missed)
+        self._update_msg_button()
+        if missed:
+            QTimer.singleShot(600, lambda: self.toast(
+                f"{len(missed)} neue Nachricht(en), während du weg warst" if len(missed) > 1
+                else f"Neue Nachricht: {missed[0]['text'][:80]}"))
+
+    def _mark_seen(self):
+        self.settings.setValue(self.seen_key, self.last_msg_id)
+
     def _poll(self):
         try:
             stand = self.db.stand()
+            if not self.msgs_loaded:
+                self._load_messages()
+            flush = getattr(self.db, "flush_outbox", None)
+            if flush and flush() and self.msg_dialog is not None:
+                self.msg_dialog.drop_pending()
             new = self.db.messages(self.last_msg_id)
         except Exception:  # noqa: BLE001
             if not self.offline:
@@ -820,6 +848,8 @@ class MainWindow(QMainWindow):
             self.last_msg_id = m["id"]
             if self.msg_dialog is not None:
                 self.msg_dialog.add(m)
+                if self.msg_dialog.isVisible():
+                    self._mark_seen()
             if m["absender"] != self.db.me:
                 if self.msg_dialog is None or not self.msg_dialog.isVisible():
                     self.unread += 1
@@ -839,9 +869,11 @@ class MainWindow(QMainWindow):
             try:
                 for m in self.db.messages(0):
                     self.msg_dialog.add(m)
-            except Exception as e:  # noqa: BLE001
-                self.toast(f"Nachrichten nicht erreichbar: {e}", error=True)
-        self.unread = 0; self._update_msg_button()
+            except Exception:  # noqa: BLE001
+                self.toast("Gegenstelle gerade nicht erreichbar. Nachrichten werden später zugestellt.", error=True)
+            for m in getattr(self.db, "pending_messages", lambda: [])():
+                self.msg_dialog.add(m)
+        self.unread = 0; self._update_msg_button(); self._mark_seen()
         self.msg_dialog.show(); self.msg_dialog.raise_(); self.msg_dialog.activateWindow()
         self.msg_dialog.input.setFocus()
 
@@ -972,9 +1004,17 @@ class MessagesDialog(QDialog):
         foot = QWidget(); foot.setObjectName("dialogFoot")
         fl = QVBoxLayout(foot); fl.setContentsMargins(16, 12, 16, 14); fl.setSpacing(8)
         quick = QHBoxLayout(); quick.setSpacing(8)
-        for text in ("✓ Funktioniert", "✗ Funktioniert nicht", "Gesehen, ich teste es"):
+        if db.me == "app":
+            quick_texts = ("✓ Funktioniert", "✗ Funktioniert nicht", "Gesehen, ich teste es")
+        else:
+            quick_texts = ("Neue Version ist da, bitte testen", "Ist notiert", "Erledigt ✓")
+        for text in quick_texts:
             b = QPushButton(text); b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, t=text: self.send(t)); quick.addWidget(b)
+        if db.me == "app":
+            idea = QPushButton("💡 Vorschlag"); idea.setCursor(Qt.PointingHandCursor)
+            idea.setToolTip("Einen Verbesserungsvorschlag an den Entwickler schreiben")
+            idea.clicked.connect(self._suggest); quick.addWidget(idea)
         quick.addStretch(); fl.addLayout(quick)
         row = QHBoxLayout(); row.setSpacing(8)
         self.input = QLineEdit(); self.input.setPlaceholderText("Nachricht schreiben … (Enter zum Senden)")
@@ -985,6 +1025,15 @@ class MessagesDialog(QDialog):
         lay.addWidget(foot)
         self.html: list[str] = []
         self.msgs: list[dict] = []
+
+    def _suggest(self):
+        if not self.input.text().startswith("💡 Vorschlag: "):
+            self.input.setText("💡 Vorschlag: " + self.input.text())
+        self.input.setFocus(); self.input.end(False)
+
+    def drop_pending(self):
+        self.msgs = [m for m in self.msgs if not m.get("ausstehend")]
+        self.rerender()
 
     def rerender(self):
         msgs = self.msgs
@@ -999,7 +1048,11 @@ class MessagesDialog(QDialog):
         mine = m["absender"] == self.db.me
         who = "Du" if mine else ("Dev-Client" if m["absender"] == "dev" else "App")
         zeit = m["zeit"].replace("T", " ")[:16]
+        if m.get("ausstehend"):
+            zeit += " · wird zugestellt, sobald die Gegenstelle erreichbar ist"
         bg, fg = (theme.ACCENT, "#ffffff") if mine else (theme.SURFACE, theme.TEXT)
+        if m.get("ausstehend"):
+            bg, fg = theme.P["primary_disabled"], "#ffffff"
         border = theme.ACCENT if mine else theme.BORDER
         align = "right" if mine else "left"
         text = html.escape(m["text"]).replace("\n", "<br>")
@@ -1022,8 +1075,8 @@ class MessagesDialog(QDialog):
         self.input.clear()
         self.add(m)
         p = self.parent()
-        if p is not None and m["id"] > p.last_msg_id:
-            p.last_msg_id = m["id"]
+        if p is not None and not m.get("ausstehend") and m["id"] > p.last_msg_id:
+            p.last_msg_id = m["id"]; p._mark_seen()
 
 
 # =====================================================================
