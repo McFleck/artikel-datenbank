@@ -720,7 +720,7 @@ class MainWindow(QMainWindow):
         ic.setPixmap(pixmap("box", 30, theme.C["accent"]))
         self.empty_title = QLabel(); self.empty_title.setObjectName("emptyTitle"); self.empty_title.setAlignment(Qt.AlignCenter)
         self.empty_text = QLabel(); self.empty_text.setObjectName("emptyText"); self.empty_text.setAlignment(Qt.AlignCenter)
-        self.empty_text.setWordWrap(True); self.empty_text.setMaximumWidth(420)
+        self.empty_text.setWordWrap(True); self.empty_text.setFixedWidth(460)
         self.empty_btn = QPushButton(icon("plus", QColor("white")), " Ersten Artikel anlegen"); self.empty_btn.setObjectName("primary")
         self.empty_btn.setCursor(Qt.PointingHandCursor); self.empty_btn.clicked.connect(lambda: self.open_editor(None))
         l.addWidget(ic, 0, Qt.AlignHCenter); l.addSpacing(6)
