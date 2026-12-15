@@ -1023,6 +1023,9 @@ class MessagesDialog(QDialog):
         btn.clicked.connect(lambda: self.send(self.input.text()))
         row.addWidget(self.input, 1); row.addWidget(btn); fl.addLayout(row)
         lay.addWidget(foot)
+        # Enter im Eingabefeld darf keinen Schnellantwort-Button mit ausloesen
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False); b.setDefault(False)
         self.html: list[str] = []
         self.msgs: list[dict] = []
 
