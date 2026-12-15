@@ -87,6 +87,11 @@ QLabel#msg[state="good"] {{ color: {p['ok']}; }}
 QLabel#dialogTitle {{ font-size: 13pt; font-weight: 600; }}
 QLabel#emptyTitle {{ font-size: 13pt; font-weight: 600; }}
 QLabel#emptyText {{ color: {p['muted']}; }}
+#dupBox {{ background: {p['danger_soft']}; border: 1px solid {p['danger']}; border-radius: 10px; }}
+QLabel#dupTitle {{ color: {p['danger']}; font-weight: 600; font-size: 9pt; background: transparent; }}
+QLabel#dupImg {{ background: {p['img_bg']}; border-radius: 7px; }}
+QLabel#dupName {{ font-weight: 600; background: transparent; }}
+QLabel#dupNr {{ color: {p['muted']}; font-family: {MONO_FAMILY}; font-size: 9pt; background: transparent; }}
 QLabel#emptyIcon {{ background: {p['accent_soft']}; border-radius: 15px; }}
 
 QListView {{ background: transparent; border: 0; outline: 0; }}

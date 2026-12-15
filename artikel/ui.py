@@ -438,7 +438,18 @@ class ArtikelDialog(QDialog):
         self.btn_rm = QPushButton("Bild entfernen"); self.btn_rm.setObjectName("linkDanger")
         self.btn_rm.setCursor(Qt.PointingHandCursor)
         links.addWidget(self.btn_pick); links.addStretch(); links.addWidget(self.btn_rm)
-        left.addLayout(links); left.addStretch()
+        left.addLayout(links)
+        # Hinweis, welchem Artikel die eingegebene Nummer schon gehoert
+        self.dup_box = QFrame(); self.dup_box.setObjectName("dupBox"); self.dup_box.setFixedWidth(260)
+        dl = QVBoxLayout(self.dup_box); dl.setContentsMargins(12, 10, 12, 12); dl.setSpacing(6)
+        dt = QLabel("Nummer gehört bereits zu:"); dt.setObjectName("dupTitle"); dl.addWidget(dt)
+        self.dup_img = QLabel(); self.dup_img.setAlignment(Qt.AlignCenter); self.dup_img.setFixedHeight(140)
+        self.dup_img.setObjectName("dupImg"); dl.addWidget(self.dup_img)
+        self.dup_name = QLabel(); self.dup_name.setObjectName("dupName"); self.dup_name.setWordWrap(True)
+        dl.addWidget(self.dup_name)
+        self.dup_nr = QLabel(); self.dup_nr.setObjectName("dupNr"); dl.addWidget(self.dup_nr)
+        self.dup_box.hide()
+        left.addSpacing(6); left.addWidget(self.dup_box); left.addStretch()
         body.addLayout(left)
 
         fields = QVBoxLayout(); fields.setSpacing(4)
@@ -529,8 +540,22 @@ class ArtikelDialog(QDialog):
                 ok = False
             else:
                 self._set_msg(self.m_nummer, self.f_nummer, "good", "Nummer ist frei.")
+        self._show_duplicate(dup if nr.strip() else None)
         self.btn_save.setEnabled(ok or not nr.strip())
         return ok
+
+    def _show_duplicate(self, dup: Artikel | None):
+        if dup is None:
+            self.dup_box.hide(); return
+        pm = self.model.thumb(dup, 480)
+        if pm:
+            scaled = pm.scaled(QSize(236, 140) * pm.devicePixelRatio(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.dup_img.setPixmap(scaled)
+        else:
+            self.dup_img.setPixmap(pixmap("box", 40, theme.C["border_strong"]))
+        self.dup_name.setText(dup.name)
+        self.dup_nr.setText(dup.nummer + (f"  ·  {format_preis(dup.preis)}" if dup.preis is not None else ""))
+        self.dup_box.show()
 
     def _check_preis(self) -> bool:
         ok, _ = parse_preis(self.f_preis.text())
