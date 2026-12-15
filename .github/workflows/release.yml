@@ -1,0 +1,73 @@
+name: Build und Release
+
+# Jeder Push auf main erzeugt eine neue Version (VERSION + laufende Nummer),
+# baut die Windows-App und veroeffentlicht den Installer als GitHub-Release.
+# Die installierten Apps holen sich dieses Release beim naechsten Start.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LIESMICH*", ".gitignore"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Abhängigkeiten
+        run: pip install -r requirements-build.txt
+
+      - name: Version bestimmen
+        id: ver
+        shell: pwsh
+        run: |
+          $base = (Get-Content VERSION -Raw).Trim()
+          $v = "$base.$env:GITHUB_RUN_NUMBER"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          python packaging/set_version.py $v
+
+      - name: Icon erzeugen
+        run: python packaging/make_icon.py
+
+      - name: App bauen (PyInstaller)
+        run: >
+          pyinstaller --noconfirm --clean --windowed
+          --name ArtikelDatenbank
+          --icon packaging/app.ico
+          main.py
+
+      - name: Installer bauen (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            if (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") {
+              $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+            } else {
+              choco install innosetup -y --no-progress
+              $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+            }
+          }
+          iscc /DMyAppVersion=${{ steps.ver.outputs.version }} packaging\installer.iss
+
+      - name: Release veröffentlichen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          gh release create "v$v" "packaging\Output\ArtikelDatenbank-Setup-$v.exe" `
+            --title "Artikel-Datenbank $v" --generate-notes --target $env:GITHUB_SHA
