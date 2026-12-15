@@ -1,6 +1,7 @@
 """Benutzeroberflaeche der Artikel-Datenbank."""
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime
 from pathlib import Path
@@ -9,10 +10,10 @@ from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QPoint, QPr
                             QRectF, QSize, QSortFilterProxyModel, Qt, QTimer, Signal)
 from PySide6.QtGui import (QAction, QColor, QFont, QFontMetrics, QGuiApplication, QImage, QImageReader,
                            QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListView,
                                QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
+                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import theme
 from .db import Artikel, Database, DuplicateError
@@ -175,6 +176,9 @@ class ArtikelDelegate(QStyledItemDelegate):
         self.f_note = QFont(base)
         self.f_mono = QFont("Cascadia Mono"); self.f_mono.setFamilies(["Cascadia Mono", "Consolas", "monospace"])
         self.f_mono.setPointSizeF(9)
+        self.refresh_theme()
+
+    def refresh_theme(self):
         self.box = pixmap("box", 40, theme.C["border_strong"])
         self.box_small = pixmap("box", 22, theme.C["border_strong"])
 
@@ -209,7 +213,7 @@ class ArtikelDelegate(QStyledItemDelegate):
         p.setClipPath(clip)
         pm = self.model.thumb(a, 2 * self.CARD_W)
         if pm:
-            p.fillRect(img_rect, QColor("white"))
+            p.fillRect(img_rect, theme.C["img_bg"])
             target = _fit(pm.size(), img_rect.adjusted(10, 10, -10, -10))
             p.drawPixmap(target, pm, QRectF(pm.rect()))
         else:
@@ -245,7 +249,7 @@ class ArtikelDelegate(QStyledItemDelegate):
         if selected:
             p.fillRect(rect, theme.C["accent_soft"])
         elif hover:
-            p.fillRect(rect, QColor("#f9fafb"))
+            p.fillRect(rect, theme.C["hover"])
         if not first:
             p.setPen(QPen(theme.C["border"], 1))
             p.drawLine(rect.left() + 12, rect.top(), rect.right() - 12, rect.top())
@@ -255,7 +259,7 @@ class ArtikelDelegate(QStyledItemDelegate):
         pm = self.model.thumb(a, 104)
         p.save(); p.setClipPath(path)
         if pm:
-            p.fillRect(th, QColor("white"))
+            p.fillRect(th, theme.C["img_bg"])
             p.drawPixmap(_fit(pm.size(), th.adjusted(3, 3, -3, -3)), pm, QRectF(pm.rect()))
         else:
             p.fillRect(th, theme.C["placeholder"])
@@ -381,13 +385,13 @@ class ImageDrop(QFrame):
         path = QPainterPath(); path.addRoundedRect(r, 12, 12)
         active = self.hover or self.hasFocus()
         if self.image is not None:
-            p.fillPath(path, QColor("white"))
+            p.fillPath(path, theme.C["img_bg"])
             p.save(); p.setClipPath(path)
             p.drawImage(_fit(self.image.size(), r.adjusted(8, 8, -8, -8)), self.image)
             p.restore()
             p.setPen(QPen(theme.C["accent"] if active else theme.C["border"], 1.5)); p.drawPath(path)
             return
-        p.fillPath(path, theme.C["accent_soft"] if active else QColor("#fafbfc"))
+        p.fillPath(path, theme.C["accent_soft"] if active else theme.C["drop"])
         pen = QPen(theme.C["accent"] if active else theme.C["border_strong"], 1.5, Qt.DashLine)
         p.setPen(pen); p.drawPath(path)
         p.drawPixmap(int(r.center().x() - 17), int(r.center().y() - 50), pixmap("image", 34, theme.C["faint"]))
@@ -492,7 +496,7 @@ class ArtikelDialog(QDialog):
         lbl = QLabel(label); lbl.setObjectName("fieldLabel"); row.addWidget(lbl)
         extra = QLabel("*" if required else "optional"); extra.setObjectName("optional")
         if required:
-            extra.setStyleSheet(f"color: {theme.DANGER}; font-weight: 600;")
+            extra.setObjectName("required")
         row.addWidget(extra); row.addStretch()
         layout.addLayout(row); layout.addSpacing(2); layout.addWidget(widget)
         if not msg:
@@ -585,7 +589,10 @@ class ArtikelDialog(QDialog):
         box.addButton("Abbrechen", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is yes:
-            self.db.delete(a)
+            try:
+                self.db.delete(a)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.critical(self, "Fehler", f"Löschen fehlgeschlagen:\n{e}"); return
             self.deleted = True
             self._dirty = False
             self.accept()
@@ -626,10 +633,15 @@ class Toast(QLabel):
 # =====================================================================
 
 class MainWindow(QMainWindow):
-    def __init__(self, db: Database, version: str, settings):
+    def __init__(self, db: Database, version: str, settings, netz=None, title="Artikel-Datenbank", subtitle="",
+                 extra_buttons=()):
         super().__init__()
-        self.db, self.settings = db, settings
-        self.setWindowTitle("Artikel-Datenbank")
+        self.db, self.settings, self.netz = db, settings, netz
+        self.subtitle = subtitle
+        self.msg_dialog: MessagesDialog | None = None
+        self.unread = 0
+        self.last_msg_id = 0
+        self.setWindowTitle(title)
         self.setWindowIcon(icon("app"))
         self.resize(1280, 820); self.setMinimumSize(760, 520)
 
@@ -646,16 +658,34 @@ class MainWindow(QMainWindow):
         logo.setPixmap(pixmap("box", 22, QColor("white")))
         hl.addWidget(logo)
         tbox = QVBoxLayout(); tbox.setSpacing(0)
-        title = QLabel("Artikel-Datenbank"); title.setObjectName("appTitle")
+        title = QLabel(title); title.setObjectName("appTitle")
         self.count = QLabel(""); self.count.setObjectName("appCount")
         tbox.addWidget(title); tbox.addWidget(self.count)
         hl.addLayout(tbox); hl.addStretch()
-        ver = QLabel(f"v{version}"); ver.setObjectName("appCount"); hl.addWidget(ver); hl.addSpacing(8)
+        if version:
+            ver = QLabel(f"v{version}"); ver.setObjectName("appCount"); hl.addWidget(ver); hl.addSpacing(8)
+        self.btn_msgs = QPushButton(icon("chat"), " Nachrichten"); self.btn_msgs.setToolTip("Nachrichten mit dem Dev-Client")
+        self.btn_msgs.setCursor(Qt.PointingHandCursor); self.btn_msgs.setIconSize(QSize(16, 16)); hl.addWidget(self.btn_msgs)
+        if netz is not None:
+            self.btn_netz = QPushButton(icon("wifi"), " Netzwerk"); self.btn_netz.setToolTip("Zugriff im Heimnetz und Kopplungscode")
+            self.btn_netz.setCursor(Qt.PointingHandCursor); self.btn_netz.setIconSize(QSize(16, 16)); hl.addWidget(self.btn_netz)
+            self.btn_netz.clicked.connect(self.open_netz)
+        extra_btns = []
+        for ic, text, tip, cb in extra_buttons:
+            b = QPushButton(icon(ic), f" {text}"); b.setToolTip(tip); b.setCursor(Qt.PointingHandCursor)
+            b.setIconSize(QSize(16, 16)); b.clicked.connect(cb); hl.addWidget(b); extra_btns.append((b, ic))
         self.btn_export = QPushButton(icon("download"), " Export"); self.btn_export.setToolTip("Alle Artikel als CSV für Excel speichern")
         self.btn_new = QPushButton(icon("plus", QColor("white")), " Neuer Artikel"); self.btn_new.setObjectName("primary")
         self.btn_new.setToolTip("Neuer Artikel (Strg+N)")
         for b in (self.btn_export, self.btn_new):
             b.setCursor(Qt.PointingHandCursor); b.setIconSize(QSize(16, 16)); hl.addWidget(b)
+        self.btn_theme = QPushButton(); self.btn_theme.setObjectName("iconBtn"); self.btn_theme.setFixedSize(36, 36)
+        self.btn_theme.setCursor(Qt.PointingHandCursor); self.btn_theme.setIconSize(QSize(18, 18))
+        self.btn_theme.clicked.connect(self.toggle_theme)
+        hl.addSpacing(2); hl.addWidget(self.btn_theme)
+        self._themed: list = [(self.btn_export, "download")] + extra_btns
+        if netz is not None:
+            self._themed.append((self.btn_netz, "wifi"))
         root.addWidget(header)
 
         # Werkzeugleiste
@@ -691,6 +721,7 @@ class MainWindow(QMainWindow):
         # Ereignisse
         self.btn_new.clicked.connect(lambda: self.open_editor(None))
         self.btn_export.clicked.connect(self.export)
+        self.btn_msgs.clicked.connect(self.open_messages)
         self.search.textChanged.connect(self._on_search)
         self.sort.currentIndexChanged.connect(lambda: self._set_sort(self.sort.currentData()))
         self.btn_grid.clicked.connect(lambda: self.set_mode("grid"))
@@ -702,6 +733,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Delete), self.view, activated=self._delete_selected, context=Qt.WidgetShortcut)
         self.view.installEventFilter(self)
 
+        self.apply_theme()
         self.model.reload()
         sort_key = settings.value("sort", "geaendert")
         i = self.sort.findData(sort_key); self.sort.setCurrentIndex(max(0, i))
@@ -711,13 +743,22 @@ class MainWindow(QMainWindow):
         self.model.rowsInserted.connect(self._refresh); self.model.rowsRemoved.connect(self._refresh)
         self.model.modelReset.connect(self._refresh)
 
+        # Aenderungen von aussen (Netzwerk) und neue Nachrichten regelmaessig abholen
+        self.offline = False
+        self.last_stand = self._safe(self.db.stand)
+        try:
+            old = self.db.messages(0)
+            self.last_msg_id = old[-1]["id"] if old else 0
+        except Exception:  # noqa: BLE001
+            pass
+        self.poll = QTimer(self); self.poll.setInterval(2500); self.poll.timeout.connect(self._poll); self.poll.start()
+
     # ---------- Aufbau ----------
 
     def _build_empty(self):
         w = QWidget(); l = QVBoxLayout(w); l.setAlignment(Qt.AlignCenter); l.setSpacing(8)
-        ic = QLabel(); ic.setFixedSize(60, 60); ic.setAlignment(Qt.AlignCenter)
-        ic.setStyleSheet(f"background: {theme.ACCENT_SOFT}; border-radius: 15px;")
-        ic.setPixmap(pixmap("box", 30, theme.C["accent"]))
+        ic = QLabel(); ic.setObjectName("emptyIcon"); ic.setFixedSize(60, 60); ic.setAlignment(Qt.AlignCenter)
+        self.empty_icon = ic
         self.empty_title = QLabel(); self.empty_title.setObjectName("emptyTitle"); self.empty_title.setAlignment(Qt.AlignCenter)
         self.empty_text = QLabel(); self.empty_text.setObjectName("emptyText"); self.empty_text.setAlignment(Qt.AlignCenter)
         self.empty_text.setWordWrap(True); self.empty_text.setFixedWidth(460)
@@ -753,6 +794,82 @@ class MainWindow(QMainWindow):
     def _on_search(self, text):
         self.proxy.set_query(text); self._refresh()
 
+    def _safe(self, fn, *a):
+        try:
+            return fn(*a)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _poll(self):
+        try:
+            stand = self.db.stand()
+            new = self.db.messages(self.last_msg_id)
+        except Exception:  # noqa: BLE001
+            if not self.offline:
+                self.offline = True; self._refresh()
+            return
+        if self.offline:
+            self.offline = False; self._refresh()
+        if stand != self.last_stand:
+            self.last_stand = stand
+            if not QApplication.activeModalWidget():
+                self.model.reload()
+            else:
+                self.last_stand = None  # nach dem Dialog erneut pruefen
+        for m in new:
+            self.last_msg_id = m["id"]
+            if self.msg_dialog is not None:
+                self.msg_dialog.add(m)
+            if m["absender"] != self.db.me:
+                if self.msg_dialog is None or not self.msg_dialog.isVisible():
+                    self.unread += 1
+                    self.toast(f"Neue Nachricht: {m['text'][:80]}")
+                QApplication.alert(self)
+        self._update_msg_button()
+
+    def _update_msg_button(self):
+        self.btn_msgs.setText(f" Nachrichten ({self.unread})" if self.unread else " Nachrichten")
+        self.btn_msgs.setObjectName("primary" if self.unread else "")
+        self.btn_msgs.setIcon(icon("chat", QColor("white") if self.unread else None))
+        self.btn_msgs.style().unpolish(self.btn_msgs); self.btn_msgs.style().polish(self.btn_msgs)
+
+    def open_messages(self):
+        if self.msg_dialog is None:
+            self.msg_dialog = MessagesDialog(self, self.db)
+            try:
+                for m in self.db.messages(0):
+                    self.msg_dialog.add(m)
+            except Exception as e:  # noqa: BLE001
+                self.toast(f"Nachrichten nicht erreichbar: {e}", error=True)
+        self.unread = 0; self._update_msg_button()
+        self.msg_dialog.show(); self.msg_dialog.raise_(); self.msg_dialog.activateWindow()
+        self.msg_dialog.input.setFocus()
+
+    def toggle_theme(self):
+        mode = "light" if theme.MODE == "dark" else "dark"
+        theme.apply(QApplication.instance(), mode)
+        self.settings.setValue("theme", mode)
+        self.apply_theme()
+        self._update_msg_button()
+        if self.msg_dialog is not None:
+            self.msg_dialog.rerender()
+
+    def apply_theme(self):
+        dark = theme.MODE == "dark"
+        self.btn_theme.setIcon(icon("sun" if dark else "moon"))
+        self.btn_theme.setToolTip("Hell-Modus" if dark else "Dunkel-Modus")
+        for b, name in self._themed:
+            b.setIcon(icon(name))
+        self.btn_grid.setIcon(icon("grid")); self.btn_list.setIcon(icon("list"))
+        for a in self.search.actions():
+            a.setIcon(icon("search", theme.C["faint"]))
+        self.empty_icon.setPixmap(pixmap("box", 30, theme.C["accent"]))
+        self.delegate.refresh_theme()
+        self.view.viewport().update()
+
+    def open_netz(self):
+        NetzDialog(self, self.netz).exec()
+
     def _refresh(self, *_):
         total = len(self.model.items)
         shown = self.proxy.rowCount()
@@ -762,6 +879,10 @@ class MainWindow(QMainWindow):
             self.count.setText(f"{shown} von {total} Artikeln")
         else:
             self.count.setText("1 Artikel" if total == 1 else f"{total} Artikel")
+        if self.subtitle:
+            self.count.setText(f"{self.subtitle} · {self.count.text()}")
+        if getattr(self, "offline", False):
+            self.count.setText(self.count.text() + " · keine Verbindung")
         if shown == 0:
             if total:
                 self.empty_title.setText("Nichts gefunden")
@@ -785,8 +906,10 @@ class MainWindow(QMainWindow):
             return
         if dlg.deleted:
             self.model.remove(a); self.toast(f"„{a.name}“ gelöscht")
+            self.last_stand = self._safe(self.db.stand)
         elif dlg.result_artikel:
             r = dlg.result_artikel
+            self.last_stand = self._safe(self.db.stand)
             self.model.upsert(r)
             self.proxy.invalidate()
             self.toast("Änderungen gespeichert" if a else f"„{r.name}“ angelegt")
@@ -822,4 +945,135 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
+        if self.msg_dialog is not None:
+            self.msg_dialog.close()
         super().closeEvent(e)
+
+
+# =====================================================================
+# Nachrichten
+# =====================================================================
+
+class MessagesDialog(QDialog):
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.db = db
+        self.ids: set[int] = set()
+        self.setWindowTitle("Nachrichten")
+        self.resize(520, 600)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        head = QWidget(); head.setObjectName("dialogHead")
+        hl = QHBoxLayout(head); hl.setContentsMargins(20, 14, 20, 12)
+        t = QLabel("Nachrichten"); t.setObjectName("dialogTitle"); hl.addWidget(t); hl.addStretch()
+        who = QLabel("Dev-Client ↔ App"); who.setObjectName("appCount"); hl.addWidget(who)
+        lay.addWidget(head)
+        self.view = QTextBrowser(); self.view.setOpenLinks(False)
+        lay.addWidget(self.view, 1)
+        foot = QWidget(); foot.setObjectName("dialogFoot")
+        fl = QVBoxLayout(foot); fl.setContentsMargins(16, 12, 16, 14); fl.setSpacing(8)
+        quick = QHBoxLayout(); quick.setSpacing(8)
+        for text in ("✓ Funktioniert", "✗ Funktioniert nicht", "Gesehen, ich teste es"):
+            b = QPushButton(text); b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, t=text: self.send(t)); quick.addWidget(b)
+        quick.addStretch(); fl.addLayout(quick)
+        row = QHBoxLayout(); row.setSpacing(8)
+        self.input = QLineEdit(); self.input.setPlaceholderText("Nachricht schreiben … (Enter zum Senden)")
+        self.input.setMinimumHeight(38); self.input.returnPressed.connect(lambda: self.send(self.input.text()))
+        btn = QPushButton(icon("send", QColor("white")), " Senden"); btn.setObjectName("primary"); btn.setMinimumHeight(38)
+        btn.clicked.connect(lambda: self.send(self.input.text()))
+        row.addWidget(self.input, 1); row.addWidget(btn); fl.addLayout(row)
+        lay.addWidget(foot)
+        self.html: list[str] = []
+        self.msgs: list[dict] = []
+
+    def rerender(self):
+        msgs = self.msgs
+        self.ids, self.html, self.msgs = set(), [], []
+        for m in msgs:
+            self.add(m)
+
+    def add(self, m: dict):
+        if m["id"] in self.ids:
+            return
+        self.ids.add(m["id"]); self.msgs.append(m)
+        mine = m["absender"] == self.db.me
+        who = "Du" if mine else ("Dev-Client" if m["absender"] == "dev" else "App")
+        zeit = m["zeit"].replace("T", " ")[:16]
+        bg, fg = (theme.ACCENT, "#ffffff") if mine else (theme.SURFACE, theme.TEXT)
+        border = theme.ACCENT if mine else theme.BORDER
+        align = "right" if mine else "left"
+        text = html.escape(m["text"]).replace("\n", "<br>")
+        self.html.append(
+            f'<table width="100%" cellspacing="0" cellpadding="0" style="margin: 6px 0;"><tr><td align="{align}">'
+            f'<div style="color:{theme.MUTED}; font-size:8pt;">{who} · {zeit}</div>'
+            f'<table cellpadding="9" cellspacing="0" style="background:{bg}; border: 1px solid {border};">'
+            f'<tr><td style="color:{fg};">{text}</td></tr></table></td></tr></table>')
+        self.view.setHtml("".join(self.html))
+        self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
+
+    def send(self, text: str):
+        text = text.strip()
+        if not text:
+            return
+        try:
+            m = self.db.send_message(text)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Nachricht", f"Senden fehlgeschlagen:\n{e}"); return
+        self.input.clear()
+        self.add(m)
+        p = self.parent()
+        if p is not None and m["id"] > p.last_msg_id:
+            p.last_msg_id = m["id"]
+
+
+# =====================================================================
+# Netzwerk-Einstellungen
+# =====================================================================
+
+class NetzDialog(QDialog):
+    def __init__(self, parent, netz):
+        super().__init__(parent)
+        from .netz import PORT, local_addresses
+        self.netz = netz
+        self.setWindowTitle("Netzwerk")
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self); lay.setContentsMargins(24, 22, 24, 20); lay.setSpacing(10)
+        t = QLabel("Zugriff im Heimnetz"); t.setObjectName("dialogTitle"); lay.addWidget(t)
+        info = QLabel("Damit kann der Dev-Client von einem anderen PC im selben Netzwerk auf diese Datenbank "
+                      "zugreifen und Nachrichten schicken. Ohne den Kopplungscode ist kein Zugriff möglich.")
+        info.setWordWrap(True); info.setObjectName("emptyText"); lay.addWidget(info)
+        self.chk = QCheckBox("Zugriff im Netzwerk erlauben"); self.chk.setChecked(netz.config.aktiv)
+        lay.addWidget(self.chk)
+        lay.addSpacing(6)
+        lbl = QLabel("Kopplungscode"); lbl.setObjectName("fieldLabel"); lay.addWidget(lbl)
+        self.code = QLabel(); self.code.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.code.setObjectName("codeBox")
+        lay.addWidget(self.code, 0, Qt.AlignLeft)
+        self.status = QLabel(); self.status.setWordWrap(True); self.status.setObjectName("msg"); lay.addWidget(self.status)
+        addrs = ", ".join(f"{a}" for a in local_addresses()) or "unbekannt"
+        adr = QLabel(f"Adresse dieses PCs: {addrs}  (Port {PORT})"); adr.setObjectName("emptyText")
+        adr.setTextInteractionFlags(Qt.TextSelectableByMouse); lay.addWidget(adr)
+        lay.addSpacing(8)
+        row = QHBoxLayout()
+        newc = QPushButton("Neuen Code erzeugen"); newc.clicked.connect(self._new_code)
+        ok = QPushButton("Schließen"); ok.setObjectName("primary"); ok.clicked.connect(self.accept)
+        row.addWidget(newc); row.addStretch(); row.addWidget(ok); lay.addLayout(row)
+        self.chk.toggled.connect(self._toggle)
+        self._sync()
+
+    def _new_code(self):
+        self.netz.config.new_code(); self._sync()
+
+    def _toggle(self, on):
+        self.netz.set_active(on); self._sync()
+
+    def _sync(self):
+        self.code.setText(self.netz.config.code)
+        if not self.netz.config.aktiv:
+            self.status.setText("Netzwerkzugriff ist ausgeschaltet."); self.status.setProperty("state", "")
+        elif self.netz.running:
+            last = f" Zuletzt verbunden: {self.netz.last_client}" if self.netz.last_client else ""
+            self.status.setText("Aktiv, wartet auf Verbindungen." + last); self.status.setProperty("state", "good")
+        else:
+            self.status.setText(self.netz.error or "Nicht gestartet."); self.status.setProperty("state", "bad")
+        self.status.style().unpolish(self.status); self.status.style().polish(self.status)

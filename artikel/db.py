@@ -59,15 +59,53 @@ class Database:
             )
             """
         )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS nachrichten (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                absender TEXT NOT NULL,
+                text     TEXT NOT NULL,
+                zeit     TEXT NOT NULL
+            )
+            """
+        )
         self.conn.commit()
 
+    me = "app"  # wer in dieser Instanz Nachrichten schreibt
+
     # ---------- Lesen ----------
+
+    def stand(self) -> str:
+        """Kurzer Fingerabdruck des Datenstands, um Aenderungen zu erkennen."""
+        r = self.conn.execute("SELECT count(*), max(geaendert), total(id) FROM artikel").fetchone()
+        return f"{r[0]}|{r[1]}|{r[2]}"
+
+    def messages(self, seit: int = 0) -> list[dict]:
+        rows = self.conn.execute("SELECT id, absender, text, zeit FROM nachrichten WHERE id > ? ORDER BY id",
+                                 (seit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def send_message(self, text: str, absender: str | None = None) -> dict:
+        text = text.strip()[:4000]
+        if not text:
+            raise ValueError("Leere Nachricht")
+        now = _now()
+        cur = self.conn.execute("INSERT INTO nachrichten (absender, text, zeit) VALUES (?, ?, ?)",
+                                (absender or self.me, text, now))
+        self.conn.commit()
+        return {"id": cur.lastrowid, "absender": absender or self.me, "text": text, "zeit": now}
 
     def all(self) -> list[Artikel]:
         rows = self.conn.execute(
             "SELECT id, nummer, name, preis, notizen, bild, erstellt, geaendert FROM artikel"
         ).fetchall()
         return [Artikel(**dict(r)) for r in rows]
+
+    def get(self, id: int) -> Artikel | None:
+        row = self.conn.execute(
+            "SELECT id, nummer, name, preis, notizen, bild, erstellt, geaendert FROM artikel WHERE id = ?", (id,)
+        ).fetchone()
+        return Artikel(**dict(row)) if row else None
 
     def find_by_nummer(self, nummer: str, exclude_id: int | None = None) -> Artikel | None:
         row = self.conn.execute(
@@ -133,14 +171,7 @@ class Database:
         self._remove_image(a.bild)
 
     def export_csv(self, target: Path) -> int:
-        items = sorted(self.all(), key=lambda a: a.nummer.casefold())
-        with open(target, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f, delimiter=";")
-            w.writerow(["Artikelnummer", "Name", "Preis", "Notizen", "Bilddatei", "Erstellt", "Geändert"])
-            for a in items:
-                preis = "" if a.preis is None else f"{a.preis:.2f}".replace(".", ",")
-                w.writerow([a.nummer, a.name, preis, a.notizen, a.bild, a.erstellt, a.geaendert])
-        return len(items)
+        return write_csv(self.all(), target)
 
     def backup(self) -> None:
         """Taegliche Sicherung der Datenbank (die letzten 14 werden behalten)."""
@@ -180,6 +211,17 @@ class Database:
     def _remove_image(self, name: str) -> None:
         if name:
             (self.image_dir / Path(name).name).unlink(missing_ok=True)
+
+
+def write_csv(items: list[Artikel], target: Path) -> int:
+    items = sorted(items, key=lambda a: a.nummer.casefold())
+    with open(target, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["Artikelnummer", "Name", "Preis", "Notizen", "Bilddatei", "Erstellt", "Geändert"])
+        for a in items:
+            preis = "" if a.preis is None else f"{a.preis:.2f}".replace(".", ",")
+            w.writerow([a.nummer, a.name, preis, a.notizen, a.bild, a.erstellt, a.geaendert])
+    return len(items)
 
 
 def _now() -> str:

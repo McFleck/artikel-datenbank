@@ -50,12 +50,12 @@ def fetch_latest(timeout: float = 6.0) -> dict | None:
     return None
 
 
-def backup_data(data_dir: Path, old_version: str) -> Path:
+def backup_data(data_dir: Path, old_version: str, prefix: str = "vor-update") -> Path:
     """Sichert artikel.db (konsistent ueber die SQLite-Backup-API) und alle Bilder in ein ZIP."""
     target_dir = data_dir / "sicherungen"
     target_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    target = target_dir / f"vor-update_v{old_version}_{stamp}.zip"
+    target = target_dir / f"{prefix}_v{old_version}_{stamp}.zip"
     with tempfile.TemporaryDirectory() as tmp:
         db_copy = Path(tmp) / "artikel.db"
         src_db = data_dir / "artikel.db"
@@ -72,8 +72,8 @@ def backup_data(data_dir: Path, old_version: str) -> Path:
                 for f in img_dir.iterdir():
                     if f.is_file():
                         z.write(f, f"bilder/{f.name}", compress_type=zipfile.ZIP_STORED)
-    # nur die letzten 10 Update-Sicherungen behalten
-    for old in sorted(target_dir.glob("vor-update_*.zip"))[:-10]:
+    # je Art nur die letzten 10 Sicherungen behalten
+    for old in sorted(target_dir.glob(f"{prefix}_*.zip"))[:-10]:
         old.unlink(missing_ok=True)
     return target
 
@@ -149,15 +149,26 @@ class Updater(QObject):
         self.window, self.data_dir, self.version = window, data_dir, version
         self.check = None
         self.install = None
+        self.status = "noch nicht geprüft"
 
     def start(self):
         if not can_self_update() or os.environ.get("ARTIKEL_NO_UPDATE") == "1":
+            self.status = "Auto-Update nur in der installierten Version"
             return
+        if self.install is not None or (self.check is not None and self.check.isRunning()):
+            return
+        self.status = "wird geprüft …"
         self.check = CheckWorker(self.version)
         self.check.found.connect(self._install)
+        self.check.finished.connect(self._checked)
         self.check.start()
 
+    def _checked(self):
+        if self.install is None:
+            self.status = f"aktuell (geprüft {datetime.now():%H:%M})"
+
     def _install(self, info: dict):
+        self.status = f"Update auf {info['version']} läuft"
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
@@ -179,6 +190,8 @@ class Updater(QObject):
 
         def on_failed(msg):
             dlg.close()
+            self.install = None
+            self.status = f"Update fehlgeschlagen: {msg}"
             QMessageBox.warning(self.window, "Update fehlgeschlagen",
                                 f"Das Update konnte nicht installiert werden:\n{msg}\n\n"
                                 "Du kannst normal weiterarbeiten, beim nächsten Start wird es erneut versucht.")

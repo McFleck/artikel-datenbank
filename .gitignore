@@ -7,3 +7,4 @@ __pycache__/
 /packaging/*.ico
 /packaging/*.png
 /packaging/Output/
+/dev_client/

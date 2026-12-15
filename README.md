@@ -29,11 +29,16 @@ Alle Daten liegen getrennt vom Programm in `Dokumente\Artikel-Datenbank`:
 
 Die Artikelnummer ist in der Datenbank mit `UNIQUE` abgesichert; Groß-/Kleinschreibung und Leerzeichen am Rand gelten nicht als Unterschied.
 
+## Heimnetz und Dev-Client
+
+Die App startet einen kleinen Server im Heimnetz (Port 47820, Suche per UDP 47821). Zugriff nur aus privaten Netzen und nur mit dem 6-stelligen Kopplungscode (Button **Netzwerk**). Darüber kann ein lokaler Dev-Client (nicht in diesem Repo) Artikel bearbeiten, Nachrichten schicken (Button **Nachrichten**), Updates anstoßen, die App neu starten sowie Sicherungen herunterladen und wieder einspielen.
+
 ## Bedienung
 
 - **Strg+N** neuer Artikel, **Strg+F** suchen, **Strg+S** speichern, **Esc** schließen
 - Bild per Drag & Drop, Klick oder **Strg+V** aus der Zwischenablage
 - **Export**: alle Artikel als CSV für Excel
+- Mond-/Sonnen-Symbol oben rechts: Hell-/Dunkel-Modus
 
 ## Entwicklung
 
